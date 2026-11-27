@@ -32,6 +32,7 @@ import json
 import os
 import random
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -398,6 +399,121 @@ def cleanup_rules(r, used):
             pass
 
 
+# --------------------------------------------------------------------------- 本机 ssh 客户端兼容
+# 路由器上的 dropbear 很老（如 2017.75），只会提供 ssh-rsa（SHA-1）主机密钥；
+# OpenSSH 8.8+（Windows 自带的 9.x 也是）默认禁用了它，直接 ssh 会报：
+#   Unable to negotiate ... : no matching host key type found. Their offer: ssh-rsa
+# 端口其实是开的，只是客户端拒绝。这里自动检测，必要时把针对该路由器的 Host 段写到 ~/.ssh/config。
+SSHCFG_MARK_BEGIN = '# >>> miwifi-ssh-unlock：老版 dropbear 只提供 ssh-rsa 主机密钥，新版 OpenSSH 默认已禁用，下面仅对这台路由器放行 >>>'
+SSHCFG_MARK_END = '# <<< miwifi-ssh-unlock <<<'
+HOSTKEY_ERRORS = ('no matching host key type found', 'no matching key exchange method',
+                  'no matching cipher', 'no matching MAC found', 'Couldn\'t agree a host key algorithm')
+
+
+def _ssh_probe(host, port, real_known_hosts=False, timeout=10):
+    """用本机系统 ssh 连一次（不给密码，只看主机密钥能否协商）。返回 stderr 文本；没有 ssh 时返回 None。"""
+    ssh = shutil.which('ssh')
+    if not ssh:
+        return None
+    opts = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', '-p', str(port)]
+    if real_known_hosts:
+        opts += ['-o', 'StrictHostKeyChecking=yes']
+    else:
+        opts += ['-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=%s' % os.devnull]
+    try:
+        p = subprocess.run([ssh] + opts + ['root@%s' % host, 'exit'], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return ''
+    except OSError:
+        return None
+    return (p.stderr or b'').decode('utf-8', 'replace')
+
+
+def ssh_config_path():
+    return os.path.join(os.path.expanduser('~'), '.ssh', 'config')
+
+
+def ssh_config_update(host, port, path=None):
+    """把本工具管理的 Host 段写到 ~/.ssh/config 最前面（ssh 取第一个匹配到的值）。
+    返回 (状态, 路径)，状态为 added / present / error:<原因>。幂等。"""
+    path = path or ssh_config_path()
+    hostline = 'Host %s' % host if port == 22 else 'Host [%s]:%d' % (host, port)
+    stanza = [hostline,
+              '    HostKeyAlgorithms +ssh-rsa',
+              '    PubkeyAcceptedAlgorithms +ssh-rsa',
+              '    StrictHostKeyChecking accept-new']
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        old = ''
+        if os.path.exists(path):
+            with open(path, 'r', encoding='utf-8', errors='replace') as f:
+                old = f.read()
+        m = re.search(r'^%s.*?^%s[^\n]*\n?' % (re.escape(SSHCFG_MARK_BEGIN), re.escape(SSHCFG_MARK_END)),
+                      old, re.S | re.M)
+        if m:
+            if any(l.strip() == hostline for l in m.group(0).splitlines()):
+                return 'present', path
+            lines = m.group(0).splitlines(keepends=True)   # 第 0 行是 BEGIN 标记
+            region = lines[0] + '\n'.join(stanza) + '\n' + ''.join(lines[1:])
+            new, state = old[:m.start()] + region + old[m.end():], 'added'
+        else:
+            new = '\n'.join([SSHCFG_MARK_BEGIN] + stanza + [SSHCFG_MARK_END, '', '']) + old
+            state = 'added'
+        with open(path, 'w', encoding='utf-8', newline='\n') as f:
+            f.write(new)
+        return state, path
+    except OSError as e:
+        return 'error:%s' % e, path
+
+
+def fix_local_ssh_client(host, port, mode='auto'):
+    """检查本机 ssh 能否连上路由器（主机密钥协商 / known_hosts 冲突），按需修 ~/.ssh/config。
+    mode: auto|on 写入；off 只检测。返回 (ok, 说明)：ok=False 表示用户必须手动加 -o 选项；None 表示无法检测。"""
+    manual = 'ssh -o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa -p %d root@%s' % (port, host)
+    err = _ssh_probe(host, port)
+    if err is None:
+        return None, '本机没有 ssh 客户端，跳过兼容性检测'
+    bad = any(s in err for s in HOSTKEY_ERRORS)
+
+    real = _ssh_probe(host, port, real_known_hosts=True) or ''
+    changed = 'REMOTE HOST IDENTIFICATION HAS CHANGED' in real
+    if not bad and not changed:
+        return True, ''
+
+    if changed:
+        key = host if port == 22 else '[%s]:%d' % (host, port)
+        if mode == 'off':
+            return (not bad), 'known_hosts 里有这台路由器的旧主机密钥，请先执行: ssh-keygen -R %s' % key
+        try:
+            subprocess.run(['ssh-keygen', '-R', key], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=20)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+    if not bad:
+        return True, '已清除 known_hosts 中路由器的旧主机密钥（路由器重新生成过密钥，属正常）'
+    if mode == 'off':
+        return False, ('本机 OpenSSH 已禁用 ssh-rsa 主机密钥，直接连接会报 "no matching host key type found"。'
+                       '请改用: %s' % manual)
+    state, path = ssh_config_update(host, port)
+    if state.startswith('error'):
+        return False, '写入 %s 失败（%s），请改用: %s' % (path, state[6:], manual)
+    err2 = _ssh_probe(host, port)
+    if err2 is None or not any(s in err2 for s in HOSTKEY_ERRORS):
+        return True, ('已写入 %s（%s）：仅对 %s 放行 ssh-rsa，之后可直接 ssh root@%s；'
+                      '不需要时删除文件里 miwifi-ssh-unlock 标记之间的内容即可'
+                      % (path, '新增 Host 段' if state == 'added' else '已有', host, host))
+    return False, '已写入 %s 但测试仍失败，请改用: %s' % (path, manual)
+
+
+def ssh_cmd(plain_ok, host, port):
+    """给用户看的连接命令：本机客户端已兼容就给最简形式，否则带上 ssh-rsa 选项。"""
+    if plain_ok is False:
+        return 'ssh -o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa -p %d root@%s' % (port, host)
+    return 'ssh -p %d root@%s' % (port, host)
+
+
 # --------------------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser(description='小米路由器 SSH 解锁（非交互）')
@@ -413,7 +529,18 @@ def main():
     ap.add_argument('--wait', type=int, default=25, help='等待路由器拉取 stage 的秒数，默认 25')
     ap.add_argument('--check', action='store_true', help='只探测（型号/固件/登录/22 端口），不注入')
     ap.add_argument('--force', action='store_true', help='即使 SSH 已可登录也重新注入（幂等，可用于改密/重测）')
+    ap.add_argument('--ssh-config', choices=['auto', 'on', 'off'], default='auto',
+                    help='本机 OpenSSH 连不上老 dropbear（只支持 ssh-rsa）时，是否自动写 ~/.ssh/config 放行；默认 auto（需要时才写）')
     args = ap.parse_args()
+
+    def client_check():
+        try:
+            okc, note = fix_local_ssh_client(host, args.ssh_port, args.ssh_config)
+        except Exception as e:          # 兼容性检测失败不影响解锁结果
+            return None
+        if note:
+            print('[i] 本机 ssh 客户端: ' + note)
+        return okc
 
     host = args.ip
     m = re.match(r'^(\d+\.\d+\.\d+\.\d+):\d+$', host)  # 允许写成 ip:port（指后台端口，极少用）
@@ -459,7 +586,7 @@ def main():
                 if label == '指定密码' or generated:
                     if generated and label != '指定密码':
                         print('[i] 当前 root 密码就是上面的 SN 默认密码')
-                    print('RESULT: SUCCESS (already unlocked)')
+                    print('RESULT: SUCCESS (already unlocked)  →  %s' % ssh_cmd(client_check(), host, args.ssh_port))
                     return 0
                 print('[i] 接下来把 root 密码改成你指定的那个')
                 break
@@ -474,6 +601,7 @@ def main():
         print('[-] 后台登录失败：%s\n    管理密码错误会被路由器临时锁定，请核对密码后隔一分钟再试。' % reason)
         return 2
     if args.check:
+        client_check()
         print('RESULT: CHECK OK')
         return 0
 
@@ -547,8 +675,8 @@ def main():
         print('[+] SSH 校验通过：root 登录成功，id -u = 0（后端 %s）' % backend)
         if not fetched:
             print('[i] 注意：本次注入链没有成功（接口不存在/未回连），SSH 可用是因为路由器之前已经解锁')
-        print('RESULT: SUCCESS  →  ssh -p %d root@%s  密码: %s%s' % (
-            args.ssh_port, host, rootpw if generated else mask(rootpw),
+        print('RESULT: SUCCESS  →  %s  密码: %s%s' % (
+            ssh_cmd(client_check(), host, args.ssh_port), rootpw if generated else mask(rootpw),
             '（自动生成，请记下）' if generated else ''))
         print('[i] /etc 是内存盘，重启后 SSH 会消失 —— 请继续执行 router/persist.sh 做固化（见 AGENTS.md）')
         return 0

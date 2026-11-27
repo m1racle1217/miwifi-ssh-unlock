@@ -2,6 +2,7 @@
 
 在**小米路由器官方固件**上解锁 SSH（dropbear）、设置 root 密码、重启不丢。
 **不用降级、不用拆机、不用网线、全流程非交互**，专为"把仓库链接丢给 AI Agent 让它自己干完"而整理。
+解锁后可选：关闭固件自动升级（保住 SSH）、一键安装 Clash 透明代理（ShellCrash + mihomo，导入订阅即用）。
 
 > ⚠️ 仅限用于**你自己拥有**的路由器。解锁 SSH 意味着放弃官方保修范围内的系统完整性；操作有风险，后果自负。
 > 作者及贡献者对任何设备损坏、数据丢失不承担责任。
@@ -17,9 +18,10 @@
 Web 管理密码：<你的后台密码>
 root 密码设为：<想要的密码>
 解锁后帮我做固化、关闭固件自动升级。
+最后问我要不要装 Clash 透明代理，需要的话我给你订阅链接；我说不需要就到此为止。
 ```
 
-Agent 会依次执行：`unlock.py --check`（探测）→ `unlock.py`（解锁）→ `router.py --script router/persist.sh`（固化）→ `router.py --check`（验证）→ 可选 `router/ota_off.sh`（关闭固件自动升级）。
+Agent 会依次执行：`unlock.py --check`（探测）→ `unlock.py`（解锁）→ `router.py --script router/persist.sh`（固化）→ `router.py --check`（验证）→ 可选 `router/ota_off.sh`（关闭固件自动升级）→ 可选 `router/install_shellcrash.sh`（安装 Clash，仅在你明确要装时）。
 每一步的结果都通过输出与退出码表达，Agent 不需要猜。完整手册见 [AGENTS.md](AGENTS.md)。
 
 ## 手动使用
@@ -39,10 +41,16 @@ python router.py --script router/persist.sh
 
 # 4) 验证
 python router.py --check
-ssh root@192.168.31.1
+ssh root@192.168.31.1          # 第一次运行 unlock.py 时已自动处理老路由器的 ssh-rsa 兼容问题
+
+# 5) 可选：关闭固件自动升级（否则下次升级后 SSH 会失效；-- on 恢复）
+python router.py --script router/ota_off.sh
+
+# 6) 可选：安装 Clash 透明代理并导入订阅（不需要就跳过；填 "-" 先不导入订阅）
+python router.py --timeout 600 --script router/install_shellcrash.sh -- "https://你的Clash订阅地址"
 ```
 
-可选：`python router.py --script router/ota_off.sh` 关闭固件自动升级（否则下次升级后 SSH 会失效；`-- on` 恢复）。
+Clash 装好后：局域网里所有设备**不用做任何设置**即走代理，面板在 `http://192.168.31.1:9999/ui/`；换订阅重跑同一条命令即可；SSH 进路由器执行 `crash` 进菜单改模式。默认是最稳的 Redir(TCP) 模式，只代理 TCP 常用端口。
 
 Windows 第一次运行时若提示路由器没有回连，是防火墙拦了入站，用管理员 PowerShell 放行一次即可：
 
@@ -87,17 +95,26 @@ netsh advfirewall firewall add rule name="miwifi-ssh-unlock" dir=in action=allow
 **Q：固件升级后 SSH 没了？**
 官方升级会重置 `/etc` 并可能修补漏洞。先 `unlock.py --check`：注入链还在就重跑第 2、3 步；已被修补见上一条。所以建议解锁后执行 `ota_off.sh`。
 
+**Q：`ssh root@192.168.31.1` 报 `Unable to negotiate ... no matching host key type found. Their offer: ssh-rsa`？**
+端口其实是通的。路由器的 dropbear 很老，只会提供 ssh‑rsa（SHA‑1）主机密钥，而 OpenSSH 8.8+（Windows 11 自带的是 9.x）默认禁用了它。`unlock.py` 解锁成功后会自动检测，并把只针对这台路由器的放行配置写进 `~/.ssh/config`，之后直接 `ssh root@192.168.31.1` 输密码即可。手动写法：
+`ssh -o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa root@192.168.31.1`。
+`persist.sh` 还会把路由器主机密钥持久化，重启后密钥不变，不会再弹 `REMOTE HOST IDENTIFICATION HAS CHANGED`。
+
+**Q：不想装 Clash / 想卸载 Clash？**
+Clash 是可选步骤，不装完全不影响 SSH 解锁。卸载：`python router.py "crash -u"`，再 `python router.py "uci delete firewall.ShellCrash; uci commit firewall; rm -rf /data/other/ShellCrash"`。
+
 **Q：怎么还原成官方状态？**
 ```bash
 python router.py "uci delete firewall.auto_ssh; uci commit firewall; rm -rf /data/auto_ssh; /etc/init.d/dropbear stop; nvram set ssh_en=0; nvram set telnet_en=0; nvram commit"
 ```
-重启后 `/etc` 恢复原样。root 密码保留（`/data/etc/shadow`），如需恢复出厂请在 App 里操作。
+重启后 `/etc` 恢复原样。root 密码保留（`/data/etc/shadow`），如需恢复出厂请在 App 里操作。电脑上 `~/.ssh/config` 里 `miwifi-ssh-unlock` 标记之间的几行可以手动删掉。
 
 ## 致谢
 
 - [leafnsand/xiaomi-rp01-root](https://github.com/leafnsand/xiaomi-rp01-root)（MIT）—— 链 B 的发现、实现与固件统计
 - [h2ls/xiaomi-rd08-ssh](https://github.com/h2ls/xiaomi-rd08-ssh) —— 链 A（RD08 hackCheck v3 绕过）
 - [openwrt-xiaomi/xmir-patcher](https://github.com/openwrt-xiaomi/xmir-patcher) —— 老固件解锁方案，SN 默认密码算法
+- [juewuy/ShellCrash](https://github.com/juewuy/ShellCrash)（GPL‑3.0，独立项目，本仓库仅自动调用其官方安装脚本）—— Clash 透明代理
 
 ## License
 

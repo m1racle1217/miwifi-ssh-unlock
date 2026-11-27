@@ -2,7 +2,7 @@
 
 > English TL;DR: This repo unlocks SSH (dropbear) on **stock Xiaomi/MiWiFi router firmware** without downgrading or opening the case.
 > Steps for an agent: (1) `python unlock.py --check --web-password <web pw>` → (2) `python unlock.py --web-password <web pw> --root-password <new root pw>` → (3) `python router.py --script router/persist.sh` → (4) `python router.py --check`.
-> Optional: `router/ota_off.sh` (disable firmware auto-upgrade so the unlock survives).
+> Optional (ask the user first): `router/ota_off.sh` (disable firmware auto-upgrade so the unlock survives) and `router/install_shellcrash.sh` (Clash/mihomo transparent proxy — only if the user explicitly wants it and has a subscription URL).
 > Everything is non-interactive; every command has a defined exit code (see §4). Only run this on a router the user owns.
 
 本文件是给 AI Agent 看的。如果用户让你"解锁小米路由器 SSH / 开 SSH / 改 root 密码"，
@@ -18,6 +18,7 @@
 4. 密码尽量用环境变量传递（`MIWIFI_WEB_PW` / `MIWIFI_ROOT_PW`），不要写进日志或提交到仓库。
 5. 固件在线升级会修补漏洞并关闭 SSH。解锁成功后**建议**（征得用户同意后）执行 `router/ota_off.sh` 关闭自动升级。
 6. 任何一步失败，先看 §4 的退出码和 §5 的排错表，再决定重试还是向用户说明原因。不要盲目重复注入。
+7. **Clash（透明代理）是可选项**：只有用户明确说"要装"才执行第 5 步；用户说不用、不回答，或没有订阅链接，就到"解锁 SSH"为止，不要自作主张安装。
 
 ---
 
@@ -96,6 +97,26 @@ python router.py --script router/ota_off.sh           # off（默认）/ on / st
 
 做两件事：`uci set otapred.settings.auto=0`（等价于 App 里的"自动升级"开关），并注释掉 cron 里的 `otapredownload` 定时任务。都可逆：`... ota_off.sh -- on`。不关闭的话，下次固件升级后 SSH 会失效。
 
+### 第 5 步（可选）：安装 Clash —— 必须先问用户
+
+解锁、固化、验证都完成后，**问用户一句**，例如：
+
+> SSH 已经解锁好了。需要我顺便装上 Clash 透明代理吗？装的话整个局域网的设备不用做任何设置就能走代理；需要你提供一个 Clash 订阅链接。
+
+- 用户说**不用 / 不置可否** → 到此为止，汇报解锁结果即可，**不要安装**。
+- 用户说**要装** → 向用户要**订阅链接**（Clash/V2Ray 订阅 URL，机场一般以 `http(s)://.../link?...` 或 `.../sub?...` 形式提供）。没有订阅链接时可以先装好（填 `-`，此时是"全部直连"的占位配置），之后再导入。
+
+```bash
+python router.py --timeout 600 --script router/install_shellcrash.sh -- "<订阅URL 或 ->"
+```
+
+- 成功：最后一行 `INSTALL_DONE`，退出码 `0`。输出里有内核版本、透明代理规则条数、面板地址 `http://<路由器IP>:9999/ui/`。
+- 验证（在电脑上，不设任何代理）：`curl -I -m 10 http://www.gstatic.com/generate_204` 返回 `204`，国内站点仍能打开；浏览器打开面板地址能看到节点。
+- 失败看输出里的 `[shellcrash] 错误:` 一行：`订阅下载失败（HTTP 400/403…）` 是订阅地址无效或过期（让用户核对/换一个）；`安装包下载失败` 是路由器访问不了 jsdelivr/GitHub；`CrashCore 没有启动` 看日志 `python router.py "tail -50 /tmp/ShellCrash/ShellCrash.log"`。
+- 脚本是幂等的：换订阅、重装都是同一条命令。它做的事：安装 ShellCrash（stable）到持久分区（默认 `/data/other/ShellCrash`，空间不够自动换 `/data`、`/userdisk`）、下载 mihomo 内核、写入 **Redir(TCP) + redir_host + 代理局域网 + iptables** 这套最稳的配置（所有 BE 系列实测可用）、导入订阅、恢复被 ShellCrash 安装器删掉的 SSH 固化 include、启动并自检。重启后 ShellCrash 会自动启动。
+- 面板默认无密码，只在局域网监听；需要的话第二个参数传面板密码。常用操作：SSH 进路由器执行 `crash` 进入菜单（切换模式、换订阅、装面板等）。
+- 告知用户副作用：ShellCrash 自带的"软固化"会关闭小米的统计上报（`stat_points`）、注释掉日志轮转的 cron 行；仅代理 TCP 常用端口（22/80/443/8080/8443），UDP（如游戏、部分 QUIC）不走代理。
+
 ---
 
 ## 4. 退出码
@@ -161,6 +182,26 @@ MIWIFI_ROOT_PW="<ROOT_PW>" python router.py ...            # 不想每次输密�
 
 官方固件的升级会重置 `/etc` 并可能修补漏洞。先 `python unlock.py --check`：若 22 端口关着且注入链还在，重新执行第 2–3 步即可；若注入链已修补，见 §5‑2。
 
+### 5‑6 用户自己 `ssh root@路由器` 报 `no matching host key type found. Their offer: ssh-rsa`
+
+**端口是通的**，是客户端的问题：路由器上的 dropbear 很老，只会提供 `ssh-rsa`（SHA‑1）主机密钥，而 OpenSSH 8.8+（Windows 11 自带的 9.x 也是）默认禁用了它。`unlock.py` 成功后会自动检测这一点，必要时把一段只针对该路由器的 `Host` 配置写进 `~/.ssh/config`（`HostKeyAlgorithms +ssh-rsa`），之后用户直接 `ssh root@<IP>` 输密码即可；不想让它改配置就加 `--ssh-config off`。手动连接的写法：
+
+```bash
+ssh -o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa root@<IP>
+```
+
+另外 `persist.sh` 会把路由器的主机密钥持久化，重启后密钥不变，不会再出现 `REMOTE HOST IDENTIFICATION HAS CHANGED`。万一出现（比如之前用别的方式解锁过），执行 `ssh-keygen -R <IP>` 清掉旧记录即可。
+
+### 5‑7 ShellCrash（第 5 步）常见问题
+
+| 现象 | 原因 / 处理 |
+|---|---|
+| `订阅下载失败（HTTP 400/403/…）` | 订阅地址无效、过期或格式不对（要 Clash 订阅）。让用户核对或换链接后重跑同一条命令 |
+| `CrashCore 没有启动` | `python router.py "tail -50 /tmp/ShellCrash/ShellCrash.log"`；有 `/tmp/ShellCrash/error.yaml` 说明配置有错（一般是订阅里有重复键） |
+| 面板打开空白 | 浏览器强刷（Ctrl+F5）；或 `python router.py --script router/install_shellcrash.sh -- -` 重装面板 |
+| 网络变慢 / 想换模式 | SSH 进路由器执行 `crash` → 菜单里切换 Redir/Tun/Tproxy、更换订阅 |
+| 卸载 | `python router.py "crash -u"`（如提示找不到命令：`sh /data/other/ShellCrash/menu.sh`），再做 `uci delete firewall.ShellCrash; uci commit firewall; rm -rf <安装目录>` |
+
 ---
 
 ## 6. 工作原理（给 Agent 的背景知识）
@@ -195,7 +236,8 @@ MIWIFI_ROOT_PW="<ROOT_PW>" python router.py ...            # 不想每次输密�
 unlock.py                 解锁主程序（标准库，非交互）
 router.py                 SSH 执行助手（执行命令 / 跑脚本 / 上传下载）
 legacyssh.py              paramiko 兼容老版 dropbear（ssh-rsa SHA1 主机密钥）的适配层
-router/persist.sh         SSH 固化（fw3 include + dropbear 补丁），含自检
+router/persist.sh         SSH 固化（fw3 include + dropbear 补丁 + 主机密钥持久化），含自检
 router/ota_off.sh         关闭/恢复固件自动升级
+router/install_shellcrash.sh  可选：安装 ShellCrash（mihomo 内核）并导入订阅，透明代理
 requirements.txt          paramiko
 ```
