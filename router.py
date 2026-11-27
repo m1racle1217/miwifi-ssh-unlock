@@ -5,8 +5,8 @@ router.py — 在已解锁的小米路由器上执行命令 / 投递脚本 / 上
 
   python router.py "uname -a"                         执行一条命令
   python router.py --script router/persist.sh         本地脚本上传到 /tmp 后执行（自动 CRLF→LF，执行完删除）
-  python router.py --script router/install_shellcrash.sh -- "https://订阅" "面板密码"
-                                                     脚本参数写在 -- 之后（自动做 shell 转义）  python router.py --put 本地文件 /tmp/远端路径        上传
+  python router.py --script router/ota_off.sh -- status   脚本参数写在 -- 之后（自动做 shell 转义）
+  python router.py --put 本地文件 /tmp/远端路径        上传
   python router.py --get /tmp/远端路径 本地文件        下载
   python router.py --check                           只验证 SSH 登录
 

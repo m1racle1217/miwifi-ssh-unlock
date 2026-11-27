@@ -79,7 +79,7 @@ netstat -ltn 2>/dev/null | grep -q ':22 ' || die "22 端口未监听，自检失
 if [ "$before" != "$after" ] || [ -z "$before" ]; then
     say "自检通过：include 生效，dropbear 已被重新拉起"
 else
-    say "注意：dropbear pid 未变化，include 可能未执行（ShellCrash 等也会 patch dropbear，可人工检查 /etc/init.d/firewall 日志）"
+    say "注意：dropbear pid 未变化，include 可能未执行；可稍后重启路由器再验证"
 fi
 say "root 密码存放位置: $(readlink -f /etc/shadow 2>/dev/null || echo /etc/shadow)"
 say "PERSIST_DONE"
