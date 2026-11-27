@@ -29,7 +29,7 @@
 | 网络 | 电脑与路由器同一局域网（Wi‑Fi 即可），能打开 `http://192.168.31.1`；路由器**不要**开 AP 隔离 |
 | Python | 3.8+。`unlock.py` 只用标准库 |
 | SSH 库 | `router.py` 和解锁后的登录校验需要 `paramiko`（推荐）或 `ssh2-python`：`pip install -r requirements.txt` |
-| 回连端口 | 路由器要从电脑拉取一段脚本，电脑必须放行 **入站 TCP**（默认 8000）。Windows 非管理员无法加规则，让用户以管理员执行：<br>`netsh advfirewall firewall add rule name="miwifi-ssh-unlock" dir=in action=allow protocol=TCP localport=8000`<br>或用 `--port` 指定一个已放行的端口 |
+| 回连端口 | 路由器要从电脑拉取一段脚本，电脑必须放行 **入站 TCP**。`unlock.py` 会自动处理：默认用 8000；本机防火墙没放行时，自动改用一个已放行的端口；都没有时弹一次 UAC 加规则。**运行前告诉用户**：可能弹出"用户账户控制"（点"是"）或"Windows 安全中心警报"（点"允许访问"）。不想弹窗加 `--fw-rule off`；自己指定端口用 `--port` |
 | VPN/代理软件 | 电脑上的 VPN、加速器、代理软件（尤其 TUN 模式）会劫持局域网回连，执行期间先关闭 |
 
 如果 `pip install paramiko` 失败：`unlock.py` 仍可完成注入，但无法自动校验 SSH 登录（退出码会是 `5`，并提示安装 paramiko）。此时让用户用系统 ssh 手动登录验证：`ssh -o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa root@<IP>`；后面的 `persist.sh` 等脚本仍然需要 SSH 库。
@@ -154,7 +154,9 @@ MIWIFI_ROOT_PW="<ROOT_PW>" python router.py ...            # 不想每次输密�
 
 输出里会有 `回连记录:`（空）。按顺序检查：
 
-1. **Windows 防火墙**（最常见）：非管理员会话无法自动加规则。让用户以管理员身份执行 §1 里的 `netsh` 命令，或 `--port` 换成一个已放行的端口。
+1. **Windows 防火墙**（最常见）：先看 `unlock.py` 输出里关于防火墙的 `[i]` / `[!]` 行。若显示"自动放行未成功"（UAC 被取消），让用户以管理员身份执行
+   `netsh advfirewall firewall add rule name="miwifi-ssh-unlock" dir=in action=allow protocol=TCP localport=8000` 后重跑，或 `--port` 指定一个已放行的端口。
+   如果用户之前在"Windows 安全中心警报"里点过"取消"，防火墙里会多一条针对 python.exe 的**阻止**规则——`unlock.py` 检测到后会在 UAC 那一步一并删除。
 2. **电脑 IP 选错**：有多个网卡（WSL/Docker/VPN 虚拟网卡）时 `--lhost` 可能猜错，手动指定电脑在路由器局域网中的 IP，例如 `--lhost 192.168.31.50`。
 3. **AP 隔离 / 访客网络**：路由器开了"AP 隔离"或电脑连的是访客 Wi‑Fi，路由器无法访问电脑。
 4. **电脑 VPN/代理软件**：TUN/全局模式会拦截入站或改路由，先退出。
@@ -190,7 +192,7 @@ MIWIFI_ROOT_PW="<ROOT_PW>" python router.py ...            # 不想每次输密�
 ssh -o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa root@<IP>
 ```
 
-另外 `persist.sh` 会把路由器的主机密钥持久化，重启后密钥不变，不会再出现 `REMOTE HOST IDENTIFICATION HAS CHANGED`。万一出现（比如之前用别的方式解锁过），执行 `ssh-keygen -R <IP>` 清掉旧记录即可。
+另外 `persist.sh` 会把路由器的主机密钥持久化，重启后密钥不变，不会再出现 `REMOTE HOST IDENTIFICATION HAS CHANGED`。万一出现（比如之前用别的方式解锁过），执行 `python unlock.py --check --web-password "<WEB_PW>"` 即可：它会自动清掉 known_hosts 里的旧记录并重新记录新密钥（等价于手动 `ssh-keygen -R <IP>`）。
 
 ### 5‑7 ShellCrash（第 5 步）常见问题
 

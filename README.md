@@ -52,11 +52,7 @@ python router.py --timeout 600 --script router/install_shellcrash.sh -- "https:/
 
 Clash 装好后：局域网里所有设备**不用做任何设置**即走代理，面板在 `http://192.168.31.1:9999/ui/`；换订阅重跑同一条命令即可；SSH 进路由器执行 `crash` 进菜单改模式。默认是最稳的 Redir(TCP) 模式，只代理 TCP 常用端口。
 
-Windows 第一次运行时若提示路由器没有回连，是防火墙拦了入站，用管理员 PowerShell 放行一次即可：
-
-```powershell
-netsh advfirewall firewall add rule name="miwifi-ssh-unlock" dir=in action=allow protocol=TCP localport=8000
-```
+Windows 防火墙不用自己操心：`unlock.py` 会先看本机哪些入站端口已放行，默认端口 8000 不通就自动改用已放行的端口；一个都没有时弹一次"用户账户控制"，点"是"即可自动加放行规则（不想弹窗加 `--fw-rule off`）。若中途弹出"Windows 安全中心警报"，点"允许访问"。
 
 ## 支持情况
 
@@ -90,7 +86,7 @@ netsh advfirewall firewall add rule name="miwifi-ssh-unlock" dir=in action=allow
 固件已修补。可选方案：用官方"小米路由器修复工具"降级到仍有漏洞的旧版（会清空配置、需要网线、不一定成功），或等新的解锁方法。**不要**让 Agent 自行降级刷机。
 
 **Q：退出码 4，路由器没有回连？**
-电脑防火墙拦了入站（最常见）、`--lhost` 选错网卡、路由器开了 AP 隔离、电脑开着 VPN/代理。按 AGENTS.md §5‑1 排查。
+先看输出里关于防火墙的 `[i]` / `[!]` 行：电脑防火墙拦了入站（最常见；脚本会自动借用已放行端口或弹 UAC 加规则，UAC 被取消时按提示手动放行）、`--lhost` 选错网卡、路由器开了 AP 隔离、电脑开着 VPN/代理。按 AGENTS.md §5‑1 排查。
 
 **Q：固件升级后 SSH 没了？**
 官方升级会重置 `/etc` 并可能修补漏洞。先 `unlock.py --check`：注入链还在就重跑第 2、3 步；已被修补见上一条。所以建议解锁后执行 `ota_off.sh`。
