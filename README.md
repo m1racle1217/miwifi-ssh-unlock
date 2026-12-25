@@ -47,10 +47,12 @@ ssh root@192.168.31.1          # 第一次运行 unlock.py 时已自动处理老
 python router.py --script router/ota_off.sh
 
 # 6) 可选：安装 Clash 透明代理并导入订阅（不需要就跳过；填 "-" 先不导入订阅）
-python router.py --timeout 600 --script router/install_shellcrash.sh -- "https://你的Clash订阅地址"
+python router.py --timeout 600 --script router/install_shellcrash.sh --with router/sub_refresh.sh:/tmp/sub_refresh.sh -- "https://你的Clash订阅地址"
 ```
 
 Clash 装好后：局域网里所有设备**不用做任何设置**即走代理，面板在 `http://192.168.31.1:9999/ui/`；换订阅重跑同一条命令即可；SSH 进路由器执行 `crash` 进菜单改模式。默认是最稳的 Redir(TCP) 模式，只代理 TCP 常用端口。
+
+还带一个**订阅自愈**：机场更换节点域名时旧订阅会整体失效（表现为所有国外网站突然都打不开），脚本每 10 分钟检测一次，代理连续 30 分钟不通就自动重新拉订阅并重启，不用再手动处理。
 
 Windows 防火墙不用自己操心：`unlock.py` 会先看本机哪些入站端口已放行，默认端口 8000 不通就自动改用已放行的端口；一个都没有时弹一次"用户账户控制"，点"是"即可自动加放行规则（不想弹窗加 `--fw-rule off`）。若中途弹出"Windows 安全中心警报"，点"允许访问"。
 

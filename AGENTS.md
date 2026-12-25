@@ -107,13 +107,14 @@ python router.py --script router/ota_off.sh           # off（默认）/ on / st
 - 用户说**要装** → 向用户要**订阅链接**（Clash/V2Ray 订阅 URL，机场一般以 `http(s)://.../link?...` 或 `.../sub?...` 形式提供）。没有订阅链接时可以先装好（填 `-`，此时是"全部直连"的占位配置），之后再导入。
 
 ```bash
-python router.py --timeout 600 --script router/install_shellcrash.sh -- "<订阅URL 或 ->"
+python router.py --timeout 600 --script router/install_shellcrash.sh --with router/sub_refresh.sh:/tmp/sub_refresh.sh -- "<订阅URL 或 ->"
 ```
 
-- 成功：最后一行 `INSTALL_DONE`，退出码 `0`。输出里有内核版本、透明代理规则条数、面板地址 `http://<路由器IP>:9999/ui/`。
+- 成功：最后一行 `INSTALL_DONE`，退出码 `0`。输出里有内核版本、透明代理规则条数、面板地址 `http://<路由器IP>:9999/ui/`，以及一行"已启用订阅自愈"。
 - 验证（在电脑上，不设任何代理）：`curl -I -m 10 http://www.gstatic.com/generate_204` 返回 `204`，国内站点仍能打开；浏览器打开面板地址能看到节点。
 - 失败看输出里的 `[shellcrash] 错误:` 一行：`订阅下载失败（HTTP 400/403…）` 是订阅地址无效或过期（让用户核对/换一个）；`安装包下载失败` 是路由器访问不了 jsdelivr/GitHub；`CrashCore 没有启动` 看日志 `python router.py "tail -50 /tmp/ShellCrash/ShellCrash.log"`。
-- 脚本是幂等的：换订阅、重装都是同一条命令。它做的事：安装 ShellCrash（stable）到持久分区（默认 `/data/other/ShellCrash`，空间不够自动换 `/data`、`/userdisk`）、下载 mihomo 内核、写入 **Redir(TCP) + redir_host + 代理局域网 + iptables** 这套最稳的配置（所有 BE 系列实测可用）、导入订阅、恢复被 ShellCrash 安装器删掉的 SSH 固化 include、启动并自检。重启后 ShellCrash 会自动启动。
+- 脚本是幂等的：换订阅、重装都是同一条命令。它做的事：安装 ShellCrash（stable）到持久分区（默认 `/data/other/ShellCrash`，空间不够自动换 `/data`、`/userdisk`）、下载 mihomo 内核、写入 **Redir(TCP) + redir_host + 代理局域网 + iptables** 这套最稳的配置（所有 BE 系列实测可用）、导入订阅、恢复被 ShellCrash 安装器删掉的 SSH 固化 include、部署订阅自愈（见下）、启动并自检。重启后 ShellCrash 会自动启动。
+- **订阅自愈**（`router/sub_refresh.sh`，cron 每 10 分钟一次）：机场换节点域名会让旧订阅整体失效（所有代理连接 `dns resolve failed`），ShellCrash 自己不会重新拉订阅。自愈脚本检测到代理连续 30 分钟不通就重新下载订阅，内容有变化才重启 ShellCrash（6 小时内最多一次）。查看/手动：`python router.py "sh /data/other/ShellCrash/task/sub_refresh.sh status"` / `force`；日志在路由器 `/tmp/ShellCrash/sub_refresh.log`。不想启用：安装时不加 `--with ...`，或删除 crontab 里含 `sub_refresh.sh` 的那一行。
 - 面板默认无密码，只在局域网监听；需要的话第二个参数传面板密码。常用操作：SSH 进路由器执行 `crash` 进入菜单（切换模式、换订阅、装面板等）。
 - 告知用户副作用：ShellCrash 自带的"软固化"会关闭小米的统计上报（`stat_points`）、注释掉日志轮转的 cron 行；仅代理 TCP 常用端口（22/80/443/8080/8443），UDP（如游戏、部分 QUIC）不走代理。
 
@@ -141,6 +142,7 @@ python router.py --timeout 600 --script router/install_shellcrash.sh -- "<订阅
 ```bash
 python router.py "任意命令"                                 # 执行命令，退出码 = 远端退出码
 python router.py --script 本地脚本.sh -- 参数1 参数2        # 把本地 sh 脚本送到路由器执行（自动转 LF）
+python router.py --script 本地脚本.sh --with 本地文件:/远程路径 -- 参数   # 先上传附属文件（可重复 --with），再执行脚本
 python router.py --put 本地文件 /远程路径                   # 上传（二进制安全）
 python router.py --get /远程路径 本地文件                   # 下载
 MIWIFI_ROOT_PW="<ROOT_PW>" python router.py ...            # 不想每次输密码
@@ -201,6 +203,8 @@ ssh -o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa root@<IP>
 | `订阅下载失败（HTTP 400/403/…）` | 订阅地址无效、过期或格式不对（要 Clash 订阅）。让用户核对或换链接后重跑同一条命令 |
 | `CrashCore 没有启动` | `python router.py "tail -50 /tmp/ShellCrash/ShellCrash.log"`；有 `/tmp/ShellCrash/error.yaml` 说明配置有错（一般是订阅里有重复键） |
 | 面板打开空白 | 浏览器强刷（Ctrl+F5）；或 `python router.py --script router/install_shellcrash.sh -- -` 重装面板 |
+| 所有代理网站都打不开、国内正常，日志里 `connect error: dns resolve failed` / `couldn't find ip` | 机场换了节点域名（或停服），路由器上保存的旧订阅整体失效。自愈脚本会在约 30 分钟内自动刷新订阅并重启；立即处理：`python router.py "sh /data/other/ShellCrash/task/sub_refresh.sh force"`。若下载到的订阅仍是 "The following link doesn't contain any valid node info"（HTTP 400），是机场账号/服务端问题，让用户去服务商处确认并要新订阅链接 |
+| 临时想让某个网站直连 | 把 `- DOMAIN-SUFFIX,example.com,DIRECT` 加进路由器 `/data/other/ShellCrash/yamls/rules.yaml`（优先级高于订阅规则），再 `python router.py "/data/other/ShellCrash/start.sh restart"` |
 | 网络变慢 / 想换模式 | SSH 进路由器执行 `crash` → 菜单里切换 Redir/Tun/Tproxy、更换订阅 |
 | 卸载 | `python router.py "crash -u"`（如提示找不到命令：`sh /data/other/ShellCrash/menu.sh`），再做 `uci delete firewall.ShellCrash; uci commit firewall; rm -rf <安装目录>` |
 
@@ -241,5 +245,6 @@ legacyssh.py              paramiko 兼容老版 dropbear（ssh-rsa SHA1 主机�
 router/persist.sh         SSH 固化（fw3 include + dropbear 补丁 + 主机密钥持久化），含自检
 router/ota_off.sh         关闭/恢复固件自动升级
 router/install_shellcrash.sh  可选：安装 ShellCrash（mihomo 内核）并导入订阅，透明代理
+router/sub_refresh.sh      可选：订阅自愈（代理持续不通时自动刷新订阅），由 install_shellcrash.sh 部署
 requirements.txt          paramiko
 ```

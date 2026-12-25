@@ -6,6 +6,7 @@ router.py — 在已解锁的小米路由器上执行命令 / 投递脚本 / 上
   python router.py "uname -a"                         执行一条命令
   python router.py --script router/persist.sh         本地脚本上传到 /tmp 后执行（自动 CRLF→LF，执行完删除）
   python router.py --script router/ota_off.sh -- status   脚本参数写在 -- 之后（自动做 shell 转义）
+  python router.py --script router/x.sh --with router/a.sh:/远程/a.sh   先传附属文件再执行脚本（--with 可重复）
   python router.py --put 本地文件 /tmp/远端路径        上传
   python router.py --get /tmp/远端路径 本地文件        下载
   python router.py --check                           只验证 SSH 登录
@@ -212,6 +213,8 @@ def main():
     ap = argparse.ArgumentParser(description='小米路由器 SSH 执行助手')
     ap.add_argument('cmd', nargs='?', help='要执行的命令')
     ap.add_argument('--script', help='本地 sh 脚本，经 stdin 送到远端执行')
+    ap.add_argument('--with', dest='with_files', action='append', default=[], metavar='LOCAL:REMOTE',
+                    help='与 --script 搭配：先上传附属文件（可重复；自动 CRLF→LF），格式 本地路径:远程路径')
     ap.add_argument('--put', nargs=2, metavar=('LOCAL', 'REMOTE'))
     ap.add_argument('--get', nargs=2, metavar=('REMOTE', 'LOCAL'))
     ap.add_argument('--check', action='store_true')
@@ -248,20 +251,32 @@ def main():
             print('[+] 下载完成 %s -> %s' % (a.get[0], a.get[1]) if ok else '[-] 下载失败')
             rc = 0 if ok else 255
         elif a.script:
-            # 上传到 /tmp 再执行（而不是经 stdin 喂给 sh -s）：脚本里的 passwd/curl 等不会抢走 stdin
-            remote = '/tmp/.miwifi_%s' % os.path.basename(a.script).replace('/', '_').replace(' ', '_')
-            if not be.put(a.script, remote, a.timeout, text=True):
-                print('[-] 脚本上传失败', file=sys.stderr)
-                rc = 255
-            else:
-                cmd = 'sh ' + shlex.quote(remote)
-                if script_args:
-                    cmd += ' ' + ' '.join(shlex.quote(x) for x in script_args)
-                cmd += '; __rc=$?; rm -f %s; exit $__rc' % shlex.quote(remote)
-                rc, out = be.run(cmd, None, a.timeout)
-                sys.stdout.write(out)
-                if out and not out.endswith('\n'):
-                    print()
+            # 附属文件先传（文本模式，CRLF→LF）；任何一个失败就不执行脚本
+            for pair in a.with_files:
+                if ':' not in pair:
+                    print('[-] --with 参数格式应为 本地路径:远程路径，收到 %s' % pair, file=sys.stderr)
+                    rc = 2
+                    break
+                local, remote = pair.rsplit(':', 1)
+                if not be.put(local, remote, a.timeout, text=True):
+                    print('[-] 附属文件上传失败 %s' % pair, file=sys.stderr)
+                    rc = 255
+                    break
+            if not rc:
+                # 上传到 /tmp 再执行（而不是经 stdin 喂给 sh -s）：脚本里的 passwd/curl 等不会抢走 stdin
+                remote = '/tmp/.miwifi_%s' % os.path.basename(a.script).replace('/', '_').replace(' ', '_')
+                if not be.put(a.script, remote, a.timeout, text=True):
+                    print('[-] 脚本上传失败', file=sys.stderr)
+                    rc = 255
+                else:
+                    cmd = 'sh ' + shlex.quote(remote)
+                    if script_args:
+                        cmd += ' ' + ' '.join(shlex.quote(x) for x in script_args)
+                    cmd += '; __rc=$?; rm -f %s; exit $__rc' % shlex.quote(remote)
+                    rc, out = be.run(cmd, None, a.timeout)
+                    sys.stdout.write(out)
+                    if out and not out.endswith('\n'):
+                        print()
         elif a.cmd:
             rc, out = be.run(a.cmd, None, a.timeout)
             sys.stdout.write(out)

@@ -13,6 +13,12 @@
 #   4. 写入配置：Redir(TCP) + redir_host + 代理局域网 + iptables
 #   5. 导入订阅到 yamls/config.yaml，并记录到配置里以便以后在线更新
 #   6. 恢复被 init.sh 删掉的 SSH 固化 include（如果之前跑过 persist.sh），启动并自检
+#   7. 若同目录下带有 sub_refresh.sh（用 router.py --with 上传），部署"订阅自愈"：每 10 分钟检测代理，
+#      连续 30 分钟不通就重新拉订阅（机场换节点域名导致整体失效时可自动恢复）
+#
+# 推荐（带订阅自愈）：
+#   python router.py --timeout 600 --script router/install_shellcrash.sh \
+#       --with router/sub_refresh.sh:/tmp/sub_refresh.sh -- "<订阅URL>"
 set +u   # ShellCrash 自带脚本（set_config.sh 等）会引用未定义的位置参数，不能开 -u
 say() { echo "[shellcrash] $*"; }
 die() { echo "[shellcrash] 错误: $*"; exit 1; }
@@ -132,7 +138,10 @@ if [ "$SUB_URL" != "-" ]; then
     grep -qE '^(proxies|proxy-groups|proxy-providers):' "$WORK/config.yaml" || die "订阅内容不像 Clash 配置（没有 proxies/proxy-groups）"
     mv -f "$WORK/config.yaml" "$CD/yamls/config.yaml"
     chmod 600 "$CD/yamls/config.yaml"
-    setconfig Url "$SUB_URL"
+    # 完整配置链接存到 Https=（Url= 留空）：ShellCrash 菜单里的"更新订阅"和 sub_refresh.sh 都会直接用它，
+    # 不会被 ShellCrash 再套一层自己的订阅转换
+    setconfig Https "$SUB_URL"
+    setconfig Url ''
     say "订阅已导入: $(wc -c < "$CD/yamls/config.yaml") 字节，节点数约 $(grep -c '^ *- *{\?name:\|^ *- *name:' "$CD/yamls/config.yaml")"
 else
     if [ ! -s "$CD/yamls/config.yaml" ]; then
@@ -155,6 +164,19 @@ if [ -f /data/auto_ssh/auto_ssh.sh ]; then
     say "已恢复 SSH 固化 include (firewall.auto_ssh)"
 fi
 say "开机自启: $(uci -q get firewall.ShellCrash.path) / $(ls /etc/init.d/shellcrash 2>/dev/null)"
+
+# ------------------------------------------------------------------ 6b. 订阅自愈（router.py --with router/sub_refresh.sh:/tmp/sub_refresh.sh）
+if [ -s /tmp/sub_refresh.sh ] && command -v crontab >/dev/null 2>&1; then
+    mkdir -p "$CD/task" && sed 's/\r$//' /tmp/sub_refresh.sh > "$CD/task/sub_refresh.sh" && chmod +x "$CD/task/sub_refresh.sh" && rm -f /tmp/sub_refresh.sh
+    crontab -l 2>/dev/null | grep -v 'ShellCrash/task/sub_refresh.sh' > /tmp/sc_cron.tmp
+    echo "*/10 * * * * /bin/sh $CD/task/sub_refresh.sh check >/dev/null 2>&1" >> /tmp/sc_cron.tmp
+    if crontab /tmp/sc_cron.tmp; then
+        say "已启用订阅自愈: 代理连续 30 分钟不通 → 自动刷新订阅并重启（日志 /tmp/ShellCrash/sub_refresh.log，手动: sh $CD/task/sub_refresh.sh status|force）"
+    else
+        say "注意: 写入 crontab 失败，订阅自愈未启用"
+    fi
+    rm -f /tmp/sc_cron.tmp
+fi
 
 # ------------------------------------------------------------------ 7. 启动 + 自检
 "$CD/start.sh" stop >/dev/null 2>&1
